@@ -1,17 +1,15 @@
-[![Build Status][ci-img]][ci-url]
-[![Windows Build Status][ci-win-img]][ci-win-url]
-[![Code Climate][clim-img]][clim-url]
-
-[![NPM][npm-img]][npm-url]
-
 # haraka-plugin-dmarc-perl
+
+[![Test][ci-img]][ci-url] [![Cover][cov-img]][cov-url] [![Qlty][qlty-img]][qlty-url]
+
+DMARC validates incoming messages with the [Mail::DMARC](https://metacpan.org/pod/Mail::DMARC) HTTP service.
 
 ## SYNOPSIS
 
-- Install Mail::DMARC (v2.20261030 or newer, which evaluates every author of a multi-author or multi-From message) somewhere. [Example](https://github.com/msimerson/Mail-Toaster-6/blob/master/provision/mail_dmarc.sh)
-- Run the included `dmarc_httpd` CLI program.
-- Configure dmarc-perl.ini to point at the Mail::DMARC HTTP service.
-- Enable this plugin in haraka's config/plugins file.
+- Install Mail::DMARC v2.20261030 or newer. [Example](https://github.com/msimerson/Mail-Toaster-6/blob/master/provision/mail_dmarc.sh)
+- Run `dmarc_httpd`, which ships with Mail::DMARC.
+- Configure `dmarc-perl.ini` to point at the Mail::DMARC HTTP service.
+- Enable this plugin in Haraka's `config/plugins` file.
 
 ## INSTALL
 
@@ -24,22 +22,27 @@ service haraka restart
 
 ### Configuration
 
-If the default configuration is not sufficient, copy the config file from the distribution into your haraka config dir and then modify it:
+Copy the config file into your Haraka config dir to change it:
 
 ```sh
 cp node_modules/haraka-plugin-dmarc-perl/config/dmarc-perl.ini config/dmarc-perl.ini
 $EDITOR config/dmarc-perl.ini
 ```
 
+- `[main] host`: the `dmarc_httpd` address. Default: `127.0.0.1`
+- `[main] port`: the `dmarc_httpd` port. Default: `8080`
+
 ## USAGE
 
+In `data_post`, the plugin sends the connecting IP, envelope, raw From header(s), and DKIM & SPF results to `dmarc_httpd`. It takes DKIM results from the [dkim](https://github.com/haraka/haraka-plugin-dkim) plugin, falling back to [rspamd](https://github.com/haraka/haraka-plugin-rspamd) and then [spamassassin](https://github.com/haraka/haraka-plugin-spamassassin). SPF results come from the [spf](https://github.com/haraka/haraka-plugin-spf) plugin, with the same fallbacks. Run those plugins before this one.
+
+The verdict is added to `Authentication-Results` and to the transaction results (`dmarc`, `disposition`, `dkim`, `spf`, `pass`/`fail`). The plugin does not reject messages.
 
 <!-- leave these buried at the bottom of the document -->
-[ci-img]: https://github.com/haraka/haraka-plugin-dmarc-perl/workflows/Plugin%20Tests/badge.svg
-[ci-url]: https://github.com/haraka/haraka-plugin-dmarc-perl/actions?query=workflow%3A%22Plugin+Tests%22
-[ci-win-img]: https://github.com/haraka/haraka-plugin-dmarc-perl/workflows/Tests%20-%20Windows/badge.svg
-[ci-win-url]: https://github.com/haraka/haraka-plugin-dmarc-perl/actions?query=workflow%3A%22Tests+-+Windows%22
-[clim-img]: https://codeclimate.com/github/haraka/haraka-plugin-dmarc-perl/badges/gpa.svg
-[clim-url]: https://codeclimate.com/github/haraka/haraka-plugin-dmarc-perl
-[npm-img]: https://nodei.co/npm/haraka-plugin-dmarc-perl.png
-[npm-url]: https://www.npmjs.com/package/haraka-plugin-dmarc-perl
+
+[ci-img]: https://github.com/haraka/haraka-plugin-dmarc-perl/actions/workflows/ci.yml/badge.svg
+[ci-url]: https://github.com/haraka/haraka-plugin-dmarc-perl/actions/workflows/ci.yml
+[cov-img]: https://codecov.io/github/haraka/haraka-plugin-dmarc-perl/coverage.svg
+[cov-url]: https://codecov.io/github/haraka/haraka-plugin-dmarc-perl
+[qlty-img]: https://qlty.sh/gh/haraka/projects/haraka-plugin-dmarc-perl/maintainability.svg
+[qlty-url]: https://qlty.sh/gh/haraka/projects/haraka-plugin-dmarc-perl

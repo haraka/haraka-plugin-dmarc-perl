@@ -1,6 +1,18 @@
+# Changelog
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+- dep: replace address-rfc2822 with @haraka/email-address
+- dep: require node >= 22
+- fix: apply host & port changes on config reload
+- fix: default host to 127.0.0.1 in dmarc-perl.ini
+- chore: replace node:http with fetch
+- test: migrate from mocha to node:test
+- chore: adopt prettier, qlty
+- ci: use shared haraka workflows, add release
+- doc(README): document config, usage & badges
 
 ### [1.0.4] - 2026-12-01
 

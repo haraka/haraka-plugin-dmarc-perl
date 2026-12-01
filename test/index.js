@@ -308,6 +308,20 @@ describe('getJSON', () => {
     await assert.rejects(plugin.getJSON('{}'), /error parsing JSON/)
   })
 
+  it('connects to an IPv6 host', async () => {
+    const server6 = http.createServer((req, res) =>
+      res.end('{"result":"pass"}'),
+    )
+    await new Promise((resolve) => server6.listen(0, '::1', resolve))
+    plugin.cfg.main.host = '::1'
+    plugin.cfg.main.port = server6.address().port
+    try {
+      assert.deepEqual(await plugin.getJSON('{}'), { result: 'pass' })
+    } finally {
+      server6.close()
+    }
+  })
+
   it('reports the network error', async () => {
     plugin.cfg.main.port = await new Promise((resolve) => {
       const closed = http.createServer().listen(0, '127.0.0.1', () => {

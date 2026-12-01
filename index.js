@@ -1,5 +1,7 @@
 'use strict'
 
+const net = require('node:net')
+
 const { parseFrom } = require('@haraka/email-address')
 
 const rspamd_dkim_results = { R_DKIM_ALLOW: 'pass', R_DKIM_REJECT: 'fail' }
@@ -157,9 +159,10 @@ exports.assemble_HTTP_POST = async function (connection) {
 
 exports.getJSON = async function (postData) {
   const { host, port } = this.cfg.main
+  const hostname = net.isIPv6(host) ? `[${host}]` : host
   let res
   try {
-    res = await fetch(`http://${host}:${port}/dmarc/json/validate`, {
+    res = await fetch(`http://${hostname}:${port}/dmarc/json/validate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json; charset=utf-8' },
       body: postData,

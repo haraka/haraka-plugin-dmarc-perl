@@ -41,42 +41,56 @@ function get_dkim_plugin_results (txn, body) {
     }
 }
 
-function get_spamassassin_dkim (txn, body) {
-
-    if (!txn.notes.spamassassin) return;
-
-    const sa_tests = txn.notes.spamassassin.tests;
-    if (!sa_tests) return;
-
-    if (!/DKIM_SIGNED/.test(sa_tests)) return;
-
-    if (/DKIM_VALID_AU/.test(sa_tests)) {
-        body.dkim.push({
-            domain: (addrparser.parse(body.header_from_raw))[0].host(),
-            selector: 'spamassassin',
-            result: 'pass',
-        });
-    }
+function get_spamassassin_tests (txn) {
+    const tests = txn.notes.spamassassin?.tests;
+    if (!tests) return new Set();
+    return new Set(String(tests).split(','));
 }
 
-function get_rspamd_dkim (txn, body) {
+// DKIM_VALID_AU means a signature matched *an* author domain, so it only
+// identifies the signer when the message has exactly one author.
+function get_sole_author_domain (txn) {
+    const from_headers = txn.header.get_all('From');
+    if (from_headers.length !== 1) return;
 
-    // check rspamd symbols
-    const rspamd = txn.results.get('rspamd');
-    if (rspamd && rspamd.symbols) {
-        if (rspamd.symbols.R_DKIM_ALLOW !== undefined) {
-            body.dkim.push({
-                domain: (addrparser.parse(body.header_from_raw))[0].host(),
-                selector: 'rspamd',
-                result: 'pass',
-            })
-        }
-        if (rspamd.symbols.R_DKIM_REJECT !== undefined) {
-            body.dkim.push({
-                domain: (addrparser.parse(body.header_from_raw))[0].host(),
-                selector: 'rspamd',
-                result: 'fail',
-            })
+    let authors;
+    try {
+        authors = addrparser.parse(from_headers[0]);
+    }
+    catch (ignore) {
+        return;
+    }
+    if (authors.length !== 1 || typeof authors[0].host !== 'function') return;
+    return authors[0].host().toLowerCase();
+}
+
+function get_spamassassin_dkim (txn, body) {
+    if (body.dkim.length) return;
+    if (!get_spamassassin_tests(txn).has('DKIM_VALID_AU')) return;
+
+    const domain = get_sole_author_domain(txn);
+    if (!domain) return;
+
+    body.dkim.push({ domain, selector: 'spamassassin', result: 'pass' });
+}
+
+const rspamd_dkim_results = { R_DKIM_ALLOW: 'pass', R_DKIM_REJECT: 'fail' };
+
+// rspamd lists each signature as a symbol option: "<d=>:s=<selector>"
+function get_rspamd_dkim (txn, body) {
+    if (body.dkim.length) return;
+
+    const symbols = txn.results.get('rspamd')?.symbols;
+    if (!symbols) return;
+
+    for (const [symbol, result] of Object.entries(rspamd_dkim_results)) {
+        const options = symbols[symbol]?.options;
+        if (!Array.isArray(options)) continue;
+
+        for (const option of options) {
+            const [domain, selector] = String(option).split(':s=');
+            if (!domain || !selector) continue;
+            body.dkim.push({ domain, selector, result });
         }
     }
 }
@@ -96,39 +110,42 @@ function get_spf_results (connection, body) {
     if (h_spf) body.spf.push({ scope: 'helo', result: h_spf.result, domain: h_spf.domain });
 }
 
+// rspamd and SpamAssassin check SPF for HELO when the sender is null
 function get_rspamd_spf (txn, body) {
+    if (body.spf.length) return;
+    const domain = txn.mail_from?.host;
+    if (!domain) return;
 
-    if (body.spf.length) return;  // already got results
+    const symbols = txn.results.get('rspamd')?.symbols;
+    if (!symbols) return;
 
-    // no results, check rspamd symbols
-    const rspamd = txn.results.get('rspamd');
-    if (rspamd && rspamd.symbols) {
-        if (rspamd.symbols.R_SPF_ALLOW !== undefined) {
-            body.spf.push({
-                result: 'Pass', domain: txn.mail_from.host
-            })
-        }
-        if (rspamd.symbols.R_SPF_FAIL !== undefined) {
-            body.spf.push({ result: 'Fail', domain: txn.mail_from.host })
-        }
+    if (symbols.R_SPF_ALLOW !== undefined) {
+        body.spf.push({ scope: 'mfrom', result: 'Pass', domain });
+    }
+    if (symbols.R_SPF_FAIL !== undefined) {
+        body.spf.push({ scope: 'mfrom', result: 'Fail', domain });
     }
 }
 
 function get_spamassassin_spf (txn, body) {
-
-    // no results yet
     if (body.spf.length) return;
-    if (!txn.notes.spamassassin) return;
+    const domain = txn.mail_from?.host;
+    if (!domain) return;
 
-    const sa_tests = txn.notes.spamassassin.tests;
-    if (!sa_tests) return;
+    const sa_tests = get_spamassassin_tests(txn);
+    if (sa_tests.has('SPF_PASS')) {
+        body.spf.push({ scope: 'mfrom', result: 'Pass', domain });
+    }
+    if (sa_tests.has('SPF_FAIL')) {
+        body.spf.push({ scope: 'mfrom', result: 'Fail', domain });
+    }
+}
 
-    if (/SPF_PASS/.test(sa_tests)) {
-        body.spf.push({ result: 'Pass', domain: txn.mail_from.host })
-    }
-    if (/SPF_FAIL/.test(sa_tests)) {
-        body.spf.push({ result: 'Fail', domain: txn.mail_from.host })
-    }
+// Raw, not RFC 2047 decoded: decoding lets a display name inject an address
+// that Mail::DMARC would take as the author. Joining every From header lets
+// Mail::DMARC evaluate each author domain (RFC 9989 11.5).
+function get_header_from_raw (txn) {
+    return txn.header.get_all('From').map(h => h.trim()).join(', ');
 }
 
 exports.assemble_HTTP_POST = function (connection) {
@@ -139,7 +156,7 @@ exports.assemble_HTTP_POST = function (connection) {
             source_ip:       connection.remote.ip,
             envelope_to:     txn.rcpt_to[0].host,
             envelope_from:   txn.mail_from.host,
-            header_from_raw: txn.header.get_decoded('From'),
+            header_from_raw: get_header_from_raw(txn),
             dkim:            [],
             spf : [
                 /* { domain => 'example.com', scope => 'mfrom', result => 'pass' } */

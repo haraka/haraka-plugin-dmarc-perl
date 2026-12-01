@@ -1,6 +1,12 @@
 
 ### Unreleased
 
+- fix(rspamd): report each DKIM signature under its own d= domain, not the From domain (GHSA-wg6p-2c58-495w)
+- fix: send the raw From header to Mail::DMARC, not the RFC 2047 decoded one
+- fix: send every From header, so Mail::DMARC evaluates each author domain
+- fix(spamassassin): trust DKIM_VALID_AU only when the From has one author
+- fix: use rspamd & SpamAssassin DKIM results only when the dkim plugin has none
+- fix: match whole SpamAssassin test names, and skip SPF results for a null sender
 
 ### 1.0.3 - 2023-02-23
 

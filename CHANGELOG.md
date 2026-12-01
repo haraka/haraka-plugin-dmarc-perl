@@ -6,7 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### [1.1.1] - 2026-12-01
 
-
 ### [1.1.0] - 2026-12-01
 
 - dep: use @haraka/email-address

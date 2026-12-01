@@ -1,7 +1,10 @@
 
 ### Unreleased
 
-- fix(rspamd): report each DKIM signature under its own d= domain, not the From domain (GHSA-wg6p-2c58-495w)
+
+### [1.0.4] - 2026-12-01
+
+- fix(rspamd): report each DKIM signature under its own d= domain
 - fix: send the raw From header to Mail::DMARC, not the RFC 2047 decoded one
 - fix: send every From header, so Mail::DMARC evaluates each author domain
 - fix(spamassassin): trust DKIM_VALID_AU only when the From has one author
@@ -12,21 +15,18 @@
 
 - ci: test against node 14 & 16
 
-
 ### 1.0.2 - 2020-07-29
 
 - ci: test against node 10,12,14
 - ci: replace Travis & AppVeyor testing with GitHub workflows
 
-
 ### 1.0.1 - 2019-04-02
 
 - get SPF & DKIM results from rspamd & spamassassin
-
 
 ### 1.0.0 - 2019-04-01
 
 - initial release
 
-
 [1.0.3]: https://github.com/haraka/haraka-plugin-dmarc-perl/releases/tag/1.0.3
+[1.0.4]: https://github.com/haraka/haraka-plugin-dmarc-perl/releases/tag/1.0.4

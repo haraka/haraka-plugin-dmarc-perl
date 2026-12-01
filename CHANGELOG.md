@@ -6,7 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### [1.1.1] - 2026-12-01
 
-- release 1.1.0 (#7)
 
 ### [1.1.0] - 2026-12-01
 
@@ -49,6 +48,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - initial release
 
 [1.0.3]: https://github.com/haraka/haraka-plugin-dmarc-perl/releases/tag/1.0.3
-[1.0.4]: https://github.com/haraka/haraka-plugin-dmarc-perl/releases/tag/1.0.4
-[1.1.0]: https://github.com/haraka/haraka-plugin-dmarc-perl/releases/tag/1.1.0
+[1.0.4]: https://github.com/haraka/haraka-plugin-dmarc-perl/releases/tag/v1.0.4
+[1.1.0]: https://github.com/haraka/haraka-plugin-dmarc-perl/releases/tag/v1.1.0
 [1.1.1]: https://github.com/haraka/haraka-plugin-dmarc-perl/releases/tag/v1.1.1

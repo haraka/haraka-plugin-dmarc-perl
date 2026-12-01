@@ -4,14 +4,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+### [1.1.1] - 2026-12-01
+
 - fix: drop a DMARC reply for an ended message
 - fix: use a new connection for each request
 - fix: warn on and replace an invalid timeout
 - chore: register the data_post hook
 - doc(README): write IPv6 hosts without brackets
-
-### [1.1.1] - 2026-12-01
-
 - doc(CHANGELOG): URL fixes
 
 ### [1.1.0] - 2026-12-01

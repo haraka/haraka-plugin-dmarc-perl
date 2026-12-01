@@ -31,6 +31,7 @@ $EDITOR config/dmarc-perl.ini
 
 - `[main] host`: the `dmarc_httpd` address. Default: `127.0.0.1`
 - `[main] port`: the `dmarc_httpd` port. Default: `8080`
+- `[main] timeout`: seconds without activity before the request is abandoned. Default: `10`
 
 ## USAGE
 

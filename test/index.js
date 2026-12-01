@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict')
 const http = require('node:http')
+const path = require('node:path')
 const { after, before, beforeEach, describe, it } = require('node:test')
 
 const {
@@ -41,7 +42,17 @@ describe('load_dmarc_perl_ini', () => {
   it('loads host and port from config/dmarc-perl.ini', () => {
     assert.equal(plugin.cfg.main.host, '127.0.0.1')
     assert.equal(plugin.cfg.main.port, 8080)
+    assert.equal(plugin.cfg.main.timeout, 10)
     assert.equal(plugin.cfg.main.reject, false)
+  })
+
+  it('falls back to the defaults for blank settings', () => {
+    const blank = makePlugin('dmarc-perl', {
+      configDir: path.join(__dirname, 'blank'),
+    })
+    assert.equal(blank.cfg.main.host, '127.0.0.1')
+    assert.equal(blank.cfg.main.port, 8080)
+    assert.equal(blank.cfg.main.timeout, 10)
   })
 })
 
@@ -275,7 +286,10 @@ describe('getJSON', () => {
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   })
 
-  after(() => server.close())
+  after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
 
   beforeEach(() => {
     plugin.cfg.main.port = server.address().port
@@ -301,6 +315,39 @@ describe('getJSON', () => {
       res.end()
     }
     await assert.rejects(plugin.getJSON('{}'), /Not 200 result code: 500/)
+  })
+
+  it('rejects a redirect', async () => {
+    reply = (req, res) => {
+      res.writeHead(303, { Location: '/elsewhere' })
+      res.end('{"result":"pass"}')
+    }
+    await assert.rejects(plugin.getJSON('{}'), /Not 200 result code: 303/)
+  })
+
+  it('rejects a reset during the reply body', async () => {
+    reply = (req, res) => {
+      res.writeHead(200, { 'Content-Length': 100 })
+      res.write('{"result":')
+      setTimeout(() => req.socket.resetAndDestroy(), 10)
+    }
+    await assert.rejects(plugin.getJSON('{}'))
+  })
+
+  it('rejects a reset after a non-200 status', async () => {
+    reply = (req, res) => {
+      res.writeHead(500, { 'Content-Length': 100 })
+      res.write('oops')
+      setTimeout(() => req.socket.resetAndDestroy(), 10)
+    }
+    await assert.rejects(plugin.getJSON('{}'), /Not 200 result code: 500/)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  })
+
+  it('times out a stalled reply', async () => {
+    reply = () => {}
+    plugin.cfg.main.timeout = 0.05
+    await assert.rejects(plugin.getJSON('{}'), /timeout after 0.05s/)
   })
 
   it('rejects an unparseable reply', async () => {

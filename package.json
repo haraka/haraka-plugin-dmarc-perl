@@ -11,7 +11,6 @@
     "node": ">=22"
   },
   "scripts": {
-    "prepare": "git rev-parse --git-dir >/dev/null 2>&1 && git config core.hooksPath .githooks || true",
     "format": "npm run prettier:fix && npm run lint:fix",
     "lint": "eslint *.js test",
     "lint:fix": "eslint *.js test --fix",

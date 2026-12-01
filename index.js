@@ -1,6 +1,7 @@
 'use strict'
 
-const net = require('node:net')
+const http = require('node:http')
+const { text } = require('node:stream/consumers')
 
 const { parseFrom } = require('@haraka/email-address')
 
@@ -16,8 +17,9 @@ exports.load_dmarc_perl_ini = function () {
     { booleans: ['-main.reject'] },
     () => this.load_dmarc_perl_ini(),
   )
-  this.cfg.main.host ??= '127.0.0.1'
-  this.cfg.main.port ??= 8080
+  this.cfg.main.host ||= '127.0.0.1'
+  this.cfg.main.port ||= 8080
+  this.cfg.main.timeout ||= 10
 }
 
 function get_dkim_plugin_results(txn, body) {
@@ -157,68 +159,84 @@ exports.assemble_HTTP_POST = async function (connection) {
   return JSON.stringify(body)
 }
 
-exports.getJSON = async function (postData) {
-  const { host, port } = this.cfg.main
-  const hostname = net.isIPv6(host) ? `[${host}]` : host
-  let res
+function parse_json(body) {
   try {
-    res = await fetch(`http://${hostname}:${port}/dmarc/json/validate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json; charset=utf-8' },
-      body: postData,
-    })
-  } catch (err) {
-    // fetch reports every network error as "fetch failed"
-    throw new Error(err.cause?.message ?? err.message, { cause: err })
-  }
-  if (res.status !== 200) {
-    throw new Error(`Not 200 result code: ${res.status}`)
-  }
-
-  const responseStr = await res.text()
-  try {
-    return JSON.parse(responseStr)
+    return JSON.parse(body)
   } catch (err) {
     throw new Error(`error parsing JSON: ${err}`, { cause: err })
   }
 }
 
-exports.save_result = function (txn, dmarc) {
+// node:http, because fetch refuses the Fetch spec's "bad ports" and follows
+// redirects, which turns a 302/303 POST into a GET without the message data
+exports.getJSON = function (postData) {
+  const { host, port, timeout } = this.cfg.main
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host,
+        port,
+        method: 'POST',
+        path: '/dmarc/json/validate',
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(postData),
+        },
+        timeout: timeout * 1000,
+      },
+      (res) => {
+        res.on('error', reject)
+        if (res.statusCode !== 200) {
+          res.resume()
+          reject(new Error(`Not 200 result code: ${res.statusCode}`))
+          return
+        }
+        text(res).then(parse_json).then(resolve, reject)
+      },
+    )
+    req.on('timeout', () => req.destroy(new Error(`timeout after ${timeout}s`)))
+    req.on('error', reject)
+    req.end(postData)
+  })
+}
+
+exports.record_verdict = function (connection, dmarc) {
+  const txn = connection.transaction
   txn.results.add(this, { dmarc: dmarc.result, disposition: dmarc.disposition })
   if (dmarc.dkim) txn.results.add(this, { dkim: dmarc.dkim })
   if (dmarc.spf) txn.results.add(this, { spf: dmarc.spf })
+
+  const auth_pub = dmarc.published
+    ? `(p=${dmarc.published.p} d=${dmarc.published.domain})`
+    : ''
+
+  if (dmarc.result === 'pass') {
+    txn.results.add(this, { pass: auth_pub, emit: true })
+    connection.auth_results(`dmarc=pass ${auth_pub}`)
+    return
+  }
+
+  // without a published policy there is no DMARC verdict to report
+  if (dmarc.published) {
+    txn.results.add(this, { fail: auth_pub, emit: true })
+    connection.auth_results(`dmarc=fail ${auth_pub}`)
+  }
+  for (const { type, comment } of dmarc.reason ?? []) {
+    txn.results.add(this, { msg: `${type}:${comment}`, emit: true })
+  }
 }
 
 exports.hook_data_post = async function (next, connection) {
   if (!connection.transaction) return next()
   try {
     const dmarc = await this.getJSON(await this.assemble_HTTP_POST(connection))
-    const txn = connection.transaction
-    if (!txn) return next()
-
-    this.save_result(txn, dmarc)
-
-    const auth_pub = dmarc.published
-      ? `(p=${dmarc.published.p} d=${dmarc.published.domain})`
-      : ''
-
-    if (dmarc.result === 'pass') {
-      txn.results.add(this, { pass: auth_pub, emit: true })
-      connection.auth_results(`dmarc=pass ${auth_pub}`)
-      return next()
-    }
-
-    // without a published policy there is no DMARC verdict to report
-    if (dmarc.published) {
-      txn.results.add(this, { fail: auth_pub, emit: true })
-      connection.auth_results(`dmarc=fail ${auth_pub}`)
-    }
-    for (const { type, comment } of dmarc.reason ?? []) {
-      txn.results.add(this, { msg: `${type}:${comment}`, emit: true })
-    }
+    if (connection.transaction) this.record_verdict(connection, dmarc)
   } catch (err) {
-    connection.transaction?.results.add(this, { err: err.message })
-    connection.logerror(this, `error: ${err.message}`)
+    if (connection.transaction) {
+      connection.transaction.results.add(this, { err: err.message })
+    } else {
+      connection.logerror(this, err.message)
+    }
   }
   next()
 }

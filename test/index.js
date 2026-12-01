@@ -54,6 +54,13 @@ describe('load_dmarc_perl_ini', () => {
     assert.equal(blank.cfg.main.port, 8080)
     assert.equal(blank.cfg.main.timeout, 10)
   })
+
+  it('replaces an invalid timeout with the default', () => {
+    const invalid = makePlugin('dmarc-perl', {
+      configDir: path.join(__dirname, 'invalid-timeout'),
+    })
+    assert.equal(invalid.cfg.main.timeout, 10)
+  })
 })
 
 describe('assemble_HTTP_POST', () => {
@@ -273,6 +280,7 @@ describe('SPF', () => {
 describe('getJSON', () => {
   let server
   let reply
+  let connections = 0
 
   before(async () => {
     server = http.createServer((req, res) => {
@@ -283,6 +291,7 @@ describe('getJSON', () => {
         reply(req, res)
       })
     })
+    server.on('connection', () => connections++)
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   })
 
@@ -307,6 +316,14 @@ describe('getJSON', () => {
       url: '/dmarc/json/validate',
       body: '{"a":1}',
     })
+  })
+
+  it('opens a new connection for each request', async () => {
+    reply = (req, res) => res.end('{"result":"pass"}')
+    const before = connections
+    await plugin.getJSON('{}')
+    await plugin.getJSON('{}')
+    assert.equal(connections - before, 2)
   })
 
   it('rejects a non-200 reply', async () => {
@@ -380,7 +397,7 @@ describe('getJSON', () => {
   })
 })
 
-describe('hook_data_post', () => {
+describe('check_dmarc', () => {
   const published = { p: 'reject', domain: 'example.com' }
 
   function validateAs(dmarc) {
@@ -449,6 +466,22 @@ describe('hook_data_post', () => {
 
     assert.equal(rc, undefined)
     assert.deepEqual(getResult(conn.transaction, plugin).err, ['ECONNREFUSED'])
+  })
+
+  it('drops a reply that arrives after the transaction ended', async () => {
+    const conn = makeMessage()
+    const auth = captureAuthResults(conn)
+    plugin.getJSON = async () => {
+      conn.reset_transaction()
+      conn.init_transaction()
+      return { result: 'pass', disposition: 'none', published }
+    }
+
+    const { rc } = await callDataPost(plugin, conn)
+
+    assert.equal(rc, undefined)
+    assert.equal(getResult(conn.transaction, plugin).dmarc, undefined)
+    assert.deepEqual(auth, [])
   })
 
   it('continues without a transaction', async () => {

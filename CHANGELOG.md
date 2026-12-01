@@ -4,6 +4,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+- fix: drop a DMARC reply for an ended message
+- fix: use a new connection for each request
+- fix: warn on and replace an invalid timeout
+- chore: register the data_post hook
+- doc(README): write IPv6 hosts without brackets
+
 ### [1.1.1] - 2026-12-01
 
 - doc(CHANGELOG): URL fixes
@@ -16,7 +22,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - fix: apply host & port changes on config reload
 - fix: default host to 127.0.0.1 in dmarc-perl.ini
 - fix: harden the Mail::DMARC request
-- fix: bracket IPv6 hosts in the Mail::DMARC URL
 - test: migrate from mocha to node:test
 - chore: adopt prettier, qlty
 - ci: use shared haraka workflows, add release

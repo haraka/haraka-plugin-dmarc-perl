@@ -9,6 +9,7 @@ const rspamd_dkim_results = { R_DKIM_ALLOW: 'pass', R_DKIM_REJECT: 'fail' }
 
 exports.register = function () {
   this.load_dmarc_perl_ini()
+  this.register_hook('data_post', 'check_dmarc')
 }
 
 exports.load_dmarc_perl_ini = function () {
@@ -19,7 +20,14 @@ exports.load_dmarc_perl_ini = function () {
   )
   this.cfg.main.host ||= '127.0.0.1'
   this.cfg.main.port ||= 8080
-  this.cfg.main.timeout ||= 10
+
+  const { timeout } = this.cfg.main
+  if (!(Number.isFinite(timeout) && timeout > 0)) {
+    if (timeout !== undefined && timeout !== '') {
+      this.logwarn(`invalid [main] timeout=${timeout}, using 10`)
+    }
+    this.cfg.main.timeout = 10
+  }
 }
 
 function get_dkim_plugin_results(txn, body) {
@@ -183,6 +191,8 @@ exports.getJSON = function (postData) {
           'Content-Length': Buffer.byteLength(postData),
         },
         timeout: timeout * 1000,
+        // a pooled socket that dmarc_httpd closed while idle fails the next POST
+        agent: false,
       },
       (res) => {
         res.on('error', reject)
@@ -200,8 +210,7 @@ exports.getJSON = function (postData) {
   })
 }
 
-exports.record_verdict = function (connection, dmarc) {
-  const txn = connection.transaction
+exports.record_verdict = function (connection, txn, dmarc) {
   txn.results.add(this, { dmarc: dmarc.result, disposition: dmarc.disposition })
   if (dmarc.dkim) txn.results.add(this, { dkim: dmarc.dkim })
   if (dmarc.spf) txn.results.add(this, { spf: dmarc.spf })
@@ -226,14 +235,20 @@ exports.record_verdict = function (connection, dmarc) {
   }
 }
 
-exports.hook_data_post = async function (next, connection) {
-  if (!connection.transaction) return next()
+exports.check_dmarc = async function (next, connection) {
+  const txn = connection.transaction
+  if (!txn) return next()
   try {
     const dmarc = await this.getJSON(await this.assemble_HTTP_POST(connection))
-    if (connection.transaction) this.record_verdict(connection, dmarc)
+    // a reply that outlasts Haraka's plugin timeout belongs to an ended message
+    if (connection.transaction === txn) {
+      this.record_verdict(connection, txn, dmarc)
+    } else {
+      connection.logwarn(this, 'transaction ended before the DMARC reply')
+    }
   } catch (err) {
-    if (connection.transaction) {
-      connection.transaction.results.add(this, { err: err.message })
+    if (connection.transaction === txn) {
+      txn.results.add(this, { err: err.message })
     } else {
       connection.logerror(this, err.message)
     }

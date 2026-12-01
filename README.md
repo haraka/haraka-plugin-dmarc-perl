@@ -29,7 +29,7 @@ cp node_modules/haraka-plugin-dmarc-perl/config/dmarc-perl.ini config/dmarc-perl
 $EDITOR config/dmarc-perl.ini
 ```
 
-- `[main] host`: the `dmarc_httpd` address. Default: `127.0.0.1`
+- `[main] host`: the `dmarc_httpd` hostname or IP. Write IPv6 addresses without brackets (`::1`). Default: `127.0.0.1`
 - `[main] port`: the `dmarc_httpd` port. Default: `8080`
 - `[main] timeout`: seconds without activity before the request is abandoned. Default: `10`
 

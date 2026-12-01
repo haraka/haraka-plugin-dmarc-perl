@@ -1,229 +1,458 @@
+const assert = require('node:assert/strict')
+const http = require('node:http')
+const path = require('node:path')
+const { after, before, beforeEach, describe, it } = require('node:test')
 
-// node.js built-in modules
-const assert   = require('assert');
+const {
+  callDataPost,
+  getResult,
+  makeConnection,
+  makePlugin,
+} = require('haraka-test-fixtures')
 
-// npm modules
-const fixtures    = require('haraka-test-fixtures');
-const ResultStore = require('haraka-results')
+let plugin
 
-const Address     = require('address-rfc2821').Address;
-
-beforeEach(function (done) {
-    this.plugin = new fixtures.plugin('dmarc-perl');
-    // console.log(this.plugin.config);
-    done();  // if a test hangs, assure you called done()
+beforeEach(() => {
+  plugin = makePlugin('dmarc-perl')
 })
 
-describe('dmarc-perl', () => {
-    it('loads', function (done) {
-        assert.ok(this.plugin);
-        done();
-    })
-})
+function makeMessage({
+  from = ['Mock Sender <sender@example.com>'],
+  mailFrom = 'sender@example.com',
+} = {}) {
+  const conn = makeConnection({
+    ip: '1.2.3.4',
+    silent: true,
+    mailFrom,
+    rcptTo: ['recipient@example.com'],
+  })
+  for (const f of from) conn.transaction.header.add_end('From', f)
+  return conn
+}
+
+function addRspamdSymbols(conn, symbols) {
+  conn.transaction.results.add({ name: 'rspamd' }, { symbols })
+}
+
+async function assemble(conn) {
+  return JSON.parse(await plugin.assemble_HTTP_POST(conn))
+}
 
 describe('load_dmarc_perl_ini', () => {
-    it('loads dmarc-perl.ini from config/dmarc-perl.ini', function (done) {
-        this.plugin.load_dmarc_perl_ini();
-        assert.ok(this.plugin.cfg);
-        done();
-    })
+  it('loads host and port from config/dmarc-perl.ini', () => {
+    assert.equal(plugin.cfg.main.host, '127.0.0.1')
+    assert.equal(plugin.cfg.main.port, 8080)
+    assert.equal(plugin.cfg.main.timeout, 10)
+    assert.equal(plugin.cfg.main.reject, false)
+  })
 
-    it('initializes port', function (done) {
-        this.plugin.load_dmarc_perl_ini();
-        assert.equal(this.plugin.cfg.main.port, '8080', this.plugin.cfg);
-        done();
+  it('falls back to the defaults for blank settings', () => {
+    const blank = makePlugin('dmarc-perl', {
+      configDir: path.join(__dirname, 'blank'),
     })
+    assert.equal(blank.cfg.main.host, '127.0.0.1')
+    assert.equal(blank.cfg.main.port, 8080)
+    assert.equal(blank.cfg.main.timeout, 10)
+  })
 })
-
-function getConnection () {
-    const conn = fixtures.connection.createConnection();
-    conn.transaction = fixtures.transaction.createTransaction();
-    conn.remote = { ip: '1.2.3.4' }
-    conn.transaction.rcpt_to.push(new Address('recipient@example.com'));
-    conn.transaction.mail_from = new Address('sender@example.com');
-    conn.transaction.header.add('From', 'Mock Sender <sender@example.com')
-    conn.transaction.results = new ResultStore(conn.transaction);
-    conn.transaction.notes.dkim_results = [];
-    return conn;
-}
 
 describe('assemble_HTTP_POST', () => {
-    const expected = {"source_ip":"1.2.3.4","envelope_to":"example.com","envelope_from":"example.com","header_from_raw":"Mock Sender <sender@example.com","dkim":[],"spf":[]};
-
-    before(function (done) {
-        this.connection = getConnection()
-        done();
+  it('assembles a Mail::DMARC request from the transaction', async () => {
+    assert.deepEqual(await assemble(makeMessage()), {
+      source_ip: '1.2.3.4',
+      envelope_to: 'example.com',
+      envelope_from: 'example.com',
+      header_from_raw: 'Mock Sender <sender@example.com>',
+      dkim: [],
+      spf: [],
     })
-
-    it('assembles Mail::DMARC request from Haraka connection', function (done) {
-        this.plugin.assemble_HTTP_POST(this.connection).then((req) => {
-            assert.deepEqual(JSON.parse(req), expected);
-            // console.log(r);
-            done();
-        }).catch(done);
-    })
+  })
 })
-
-// const plugin = this doesn't work inside a promise running as plugin
-// for now, not exported
-describe.skip('get_http_opts', function () {
-
-    const expected = {
-        host: '127.0.0.1',
-        port: '8080',
-        method: 'POST',
-        path: '/dmarc/json/validate',
-        headers: {
-            'Content-Type': 'application/json; charset=utf-8',
-            'Content-Length': 152
-        }
-    }
-
-    before(function (done) {
-        this.connection = getConnection()
-        done();
-    })
-
-    it('returns a HTTP request object', function (done) {
-        this.plugin.assemble_HTTP_POST(this.connection).then(this.plugin.get_http_opts).then((r) => {
-            assert.deepEqual(r, expected);
-            done();
-        }).catch(done)
-    })
-})
-
-function getMessageConnection (from_headers) {
-    const conn = getConnection();
-    const txn = conn.transaction;
-    txn.header.remove('From');
-    for (const from of from_headers) txn.header.add_end('From', from);
-    txn.notes.dkim_results = undefined;
-    return conn;
-}
-
-function addRspamdSymbols (txn, symbols) {
-    txn.results.add({ name: 'rspamd' }, { symbols });
-}
-
-async function assemble (plugin, conn) {
-    return JSON.parse(await plugin.assemble_HTTP_POST(conn));
-}
 
 describe('header_from_raw', () => {
-    it('sends the raw From, so an encoded display name cannot supply the author', async function () {
-        const raw = '=?utf-8?q?=3Cx=40attacker.example=3E?= <ceo@victim.example>';
-        const body = await assemble(this.plugin, getMessageConnection([raw]));
-        assert.equal(body.header_from_raw, raw);
-    })
+  it('sends the raw From, so an encoded display name cannot supply the author', async () => {
+    const raw = '=?utf-8?q?=3Cx=40attacker.example=3E?= <ceo@victim.example>'
+    const body = await assemble(makeMessage({ from: [raw] }))
+    assert.equal(body.header_from_raw, raw)
+  })
 
-    it('sends every From header, so each author domain is evaluated', async function () {
-        const conn = getMessageConnection(['ceo@victim.example', 'x@attacker.example']);
-        const body = await assemble(this.plugin, conn);
-        assert.equal(body.header_from_raw, 'ceo@victim.example, x@attacker.example');
+  it('sends every From header, so each author domain is evaluated', async () => {
+    const conn = makeMessage({
+      from: ['ceo@victim.example', 'x@attacker.example'],
     })
+    const body = await assemble(conn)
+    assert.equal(body.header_from_raw, 'ceo@victim.example, x@attacker.example')
+  })
+})
+
+describe('dkim plugin DKIM', () => {
+  it('reports each complete signature result', async () => {
+    const conn = makeMessage()
+    conn.transaction.notes.dkim_results = [
+      { domain: 'example.com', selector: 's1', result: 'pass', identity: 'x' },
+      { domain: 'example.com', result: 'fail' },
+    ]
+    const body = await assemble(conn)
+    assert.deepEqual(body.dkim, [
+      { domain: 'example.com', selector: 's1', result: 'pass' },
+    ])
+  })
 })
 
 describe('rspamd DKIM', () => {
-    it('reports an unaligned signature under its own d= domain (GHSA-wg6p-2c58-495w)', async function () {
-        const conn = getMessageConnection(['ceo@victim.example']);
-        addRspamdSymbols(conn.transaction, {
-            R_DKIM_ALLOW: { name: 'R_DKIM_ALLOW', score: -0.2, options: ['attacker.example:s=rsa2048'] },
-        });
-        const body = await assemble(this.plugin, conn);
-        assert.deepEqual(body.dkim, [
-            { domain: 'attacker.example', selector: 'rsa2048', result: 'pass' },
-        ]);
+  it('reports an unaligned signature under its own d= domain (GHSA-wg6p-2c58-495w)', async () => {
+    const conn = makeMessage({ from: ['ceo@victim.example'] })
+    addRspamdSymbols(conn, {
+      R_DKIM_ALLOW: {
+        name: 'R_DKIM_ALLOW',
+        score: -0.2,
+        options: ['attacker.example:s=rsa2048'],
+      },
     })
+    const body = await assemble(conn)
+    assert.deepEqual(body.dkim, [
+      { domain: 'attacker.example', selector: 'rsa2048', result: 'pass' },
+    ])
+  })
 
-    it('reports each signature, passing and failing', async function () {
-        const conn = getMessageConnection(['ceo@victim.example']);
-        addRspamdSymbols(conn.transaction, {
-            R_DKIM_ALLOW:  { name: 'R_DKIM_ALLOW', options: ['victim.example:s=s1', 'esp.example:s=s2'] },
-            R_DKIM_REJECT: { name: 'R_DKIM_REJECT', options: ['victim.example:s=old'] },
-        });
-        const body = await assemble(this.plugin, conn);
-        assert.deepEqual(body.dkim, [
-            { domain: 'victim.example', selector: 's1', result: 'pass' },
-            { domain: 'esp.example', selector: 's2', result: 'pass' },
-            { domain: 'victim.example', selector: 'old', result: 'fail' },
-        ]);
+  it('reports each signature, passing and failing', async () => {
+    const conn = makeMessage({ from: ['ceo@victim.example'] })
+    addRspamdSymbols(conn, {
+      R_DKIM_ALLOW: {
+        name: 'R_DKIM_ALLOW',
+        options: ['victim.example:s=s1', 'esp.example:s=s2'],
+      },
+      R_DKIM_REJECT: {
+        name: 'R_DKIM_REJECT',
+        options: ['victim.example:s=old'],
+      },
     })
+    const body = await assemble(conn)
+    assert.deepEqual(body.dkim, [
+      { domain: 'victim.example', selector: 's1', result: 'pass' },
+      { domain: 'esp.example', selector: 's2', result: 'pass' },
+      { domain: 'victim.example', selector: 'old', result: 'fail' },
+    ])
+  })
 
-    it('reports nothing when the symbol has no signature options', async function () {
-        const conn = getMessageConnection(['ceo@victim.example']);
-        addRspamdSymbols(conn.transaction, { R_DKIM_ALLOW: -0.2 });
-        const body = await assemble(this.plugin, conn);
-        assert.deepEqual(body.dkim, []);
-    })
+  it('reports nothing when the symbol has no signature options', async () => {
+    const conn = makeMessage({ from: ['ceo@victim.example'] })
+    addRspamdSymbols(conn, { R_DKIM_ALLOW: -0.2 })
+    const body = await assemble(conn)
+    assert.deepEqual(body.dkim, [])
+  })
 
-    it('defers to the dkim plugin', async function () {
-        const conn = getMessageConnection(['ceo@victim.example']);
-        conn.transaction.notes.dkim_results = [
-            { domain: 'attacker.example', selector: 'rsa2048', result: 'pass' },
-        ];
-        addRspamdSymbols(conn.transaction, {
-            R_DKIM_ALLOW: { name: 'R_DKIM_ALLOW', options: ['victim.example:s=forged'] },
-        });
-        const body = await assemble(this.plugin, conn);
-        assert.deepEqual(body.dkim, [
-            { domain: 'attacker.example', selector: 'rsa2048', result: 'pass' },
-        ]);
+  it('defers to the dkim plugin', async () => {
+    const conn = makeMessage({ from: ['ceo@victim.example'] })
+    conn.transaction.notes.dkim_results = [
+      { domain: 'attacker.example', selector: 'rsa2048', result: 'pass' },
+    ]
+    addRspamdSymbols(conn, {
+      R_DKIM_ALLOW: {
+        name: 'R_DKIM_ALLOW',
+        options: ['victim.example:s=forged'],
+      },
     })
+    const body = await assemble(conn)
+    assert.deepEqual(body.dkim, [
+      { domain: 'attacker.example', selector: 'rsa2048', result: 'pass' },
+    ])
+  })
 })
 
 describe('SpamAssassin DKIM', () => {
-    function withTests (conn, tests) {
-        conn.transaction.notes.spamassassin = { tests };
-        return conn;
-    }
+  const VALID_AU = 'DKIM_SIGNED,DKIM_VALID,DKIM_VALID_AU'
 
-    it('reports DKIM_VALID_AU as a pass for the sole author domain', async function () {
-        const conn = withTests(getMessageConnection(['"CEO" <ceo@Victim.Example>']), 'DKIM_SIGNED,DKIM_VALID,DKIM_VALID_AU');
-        const body = await assemble(this.plugin, conn);
-        assert.deepEqual(body.dkim, [
-            { domain: 'victim.example', selector: 'spamassassin', result: 'pass' },
-        ]);
-    })
+  function withTests(conn, tests) {
+    conn.transaction.notes.spamassassin = { tests }
+    return conn
+  }
 
-    it('ignores DKIM_VALID_AU when the From has several authors', async function () {
-        const conn = withTests(getMessageConnection(['ceo@victim.example, x@attacker.example']), 'DKIM_SIGNED,DKIM_VALID,DKIM_VALID_AU');
-        const body = await assemble(this.plugin, conn);
-        assert.deepEqual(body.dkim, []);
-    })
+  it('reports DKIM_VALID_AU as a pass for the sole author domain', async () => {
+    const conn = withTests(
+      makeMessage({ from: ['"CEO" <ceo@Victim.Example>'] }),
+      VALID_AU,
+    )
+    const body = await assemble(conn)
+    assert.deepEqual(body.dkim, [
+      { domain: 'victim.example', selector: 'spamassassin', result: 'pass' },
+    ])
+  })
 
-    it('ignores DKIM_VALID_AU when there are several From headers', async function () {
-        const conn = withTests(getMessageConnection(['ceo@victim.example', 'x@attacker.example']), 'DKIM_SIGNED,DKIM_VALID,DKIM_VALID_AU');
-        const body = await assemble(this.plugin, conn);
-        assert.deepEqual(body.dkim, []);
-    })
+  it('ignores DKIM_VALID_AU when the From has several authors', async () => {
+    const conn = withTests(
+      makeMessage({ from: ['ceo@victim.example, x@attacker.example'] }),
+      VALID_AU,
+    )
+    const body = await assemble(conn)
+    assert.deepEqual(body.dkim, [])
+  })
 
-    it('matches whole test names only', async function () {
-        const conn = withTests(getMessageConnection(['ceo@victim.example']), 'DKIM_SIGNED,LOCAL_DKIM_VALID_AU_X');
-        const body = await assemble(this.plugin, conn);
-        assert.deepEqual(body.dkim, []);
-    })
+  it('ignores DKIM_VALID_AU when there are several From headers', async () => {
+    const conn = withTests(
+      makeMessage({ from: ['ceo@victim.example', 'x@attacker.example'] }),
+      VALID_AU,
+    )
+    const body = await assemble(conn)
+    assert.deepEqual(body.dkim, [])
+  })
+
+  it('ignores DKIM_VALID_AU when the From does not parse', async () => {
+    const conn = withTests(
+      makeMessage({ from: ['Mock Sender <sender@example.com'] }),
+      VALID_AU,
+    )
+    const body = await assemble(conn)
+    assert.deepEqual(body.dkim, [])
+  })
+
+  it('matches whole test names only', async () => {
+    const conn = withTests(
+      makeMessage({ from: ['ceo@victim.example'] }),
+      'DKIM_SIGNED,LOCAL_DKIM_VALID_AU_X',
+    )
+    const body = await assemble(conn)
+    assert.deepEqual(body.dkim, [])
+  })
 })
 
-describe('rspamd and SpamAssassin SPF', () => {
-    it('labels an rspamd SPF pass with the envelope sender domain and mfrom scope', async function () {
-        const conn = getMessageConnection(['ceo@example.com']);
-        addRspamdSymbols(conn.transaction, { R_SPF_ALLOW: { name: 'R_SPF_ALLOW' } });
-        const body = await assemble(this.plugin, conn);
-        assert.deepEqual(body.spf, [{ scope: 'mfrom', result: 'Pass', domain: 'example.com' }]);
-    })
+describe('SPF', () => {
+  it('reports the spf plugin mfrom and helo results', async () => {
+    const conn = makeMessage()
+    conn.transaction.results.add(
+      { name: 'spf' },
+      { scope: 'mfrom', result: 'Pass', domain: 'example.com' },
+    )
+    conn.results.add(
+      { name: 'spf' },
+      { scope: 'helo', result: 'None', domain: 'mx.example.com' },
+    )
+    addRspamdSymbols(conn, { R_SPF_FAIL: { name: 'R_SPF_FAIL' } })
+    const body = await assemble(conn)
+    assert.deepEqual(body.spf, [
+      { scope: 'mfrom', result: 'Pass', domain: 'example.com' },
+      { scope: 'helo', result: 'None', domain: 'mx.example.com' },
+    ])
+  })
 
-    it('ignores an rspamd SPF result for a null sender, which rspamd checked against HELO', async function () {
-        const conn = getMessageConnection(['ceo@example.com']);
-        conn.transaction.mail_from = new Address('<>');
-        addRspamdSymbols(conn.transaction, { R_SPF_ALLOW: { name: 'R_SPF_ALLOW' } });
-        const body = await assemble(this.plugin, conn);
-        assert.deepEqual(body.spf, []);
-    })
+  it('labels an rspamd SPF pass with the envelope sender domain and mfrom scope', async () => {
+    const conn = makeMessage()
+    addRspamdSymbols(conn, { R_SPF_ALLOW: { name: 'R_SPF_ALLOW' } })
+    const body = await assemble(conn)
+    assert.deepEqual(body.spf, [
+      { scope: 'mfrom', result: 'Pass', domain: 'example.com' },
+    ])
+  })
 
-    it('matches whole SpamAssassin test names only', async function () {
-        const conn = getMessageConnection(['ceo@example.com']);
-        conn.transaction.notes.spamassassin = { tests: 'T_SPF_PASS_X,SPF_HELO_PASS' };
-        const body = await assemble(this.plugin, conn);
-        assert.deepEqual(body.spf, []);
+  it('ignores an rspamd SPF result for a null sender, which rspamd checked against HELO', async () => {
+    const conn = makeMessage({ mailFrom: '<>' })
+    addRspamdSymbols(conn, { R_SPF_ALLOW: { name: 'R_SPF_ALLOW' } })
+    const body = await assemble(conn)
+    assert.deepEqual(body.spf, [])
+  })
+
+  it('reports a SpamAssassin SPF result', async () => {
+    const conn = makeMessage()
+    conn.transaction.notes.spamassassin = { tests: 'SPF_FAIL,BAYES_00' }
+    const body = await assemble(conn)
+    assert.deepEqual(body.spf, [
+      { scope: 'mfrom', result: 'Fail', domain: 'example.com' },
+    ])
+  })
+
+  it('matches whole SpamAssassin test names only', async () => {
+    const conn = makeMessage()
+    conn.transaction.notes.spamassassin = {
+      tests: 'T_SPF_PASS_X,SPF_HELO_PASS',
+    }
+    const body = await assemble(conn)
+    assert.deepEqual(body.spf, [])
+  })
+})
+
+describe('getJSON', () => {
+  let server
+  let reply
+
+  before(async () => {
+    server = http.createServer((req, res) => {
+      let body = ''
+      req.on('data', (chunk) => (body += chunk))
+      req.on('end', () => {
+        req.body = body
+        reply(req, res)
+      })
     })
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  })
+
+  after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+
+  beforeEach(() => {
+    plugin.cfg.main.port = server.address().port
+  })
+
+  it('POSTs the request to /dmarc/json/validate and parses the reply', async () => {
+    let received
+    reply = (req, res) => {
+      received = { method: req.method, url: req.url, body: req.body }
+      res.end('{"result":"pass"}')
+    }
+    assert.deepEqual(await plugin.getJSON('{"a":1}'), { result: 'pass' })
+    assert.deepEqual(received, {
+      method: 'POST',
+      url: '/dmarc/json/validate',
+      body: '{"a":1}',
+    })
+  })
+
+  it('rejects a non-200 reply', async () => {
+    reply = (req, res) => {
+      res.statusCode = 500
+      res.end()
+    }
+    await assert.rejects(plugin.getJSON('{}'), /Not 200 result code: 500/)
+  })
+
+  it('rejects a redirect', async () => {
+    reply = (req, res) => {
+      res.writeHead(303, { Location: '/elsewhere' })
+      res.end('{"result":"pass"}')
+    }
+    await assert.rejects(plugin.getJSON('{}'), /Not 200 result code: 303/)
+  })
+
+  it('rejects a reset during the reply body', async () => {
+    reply = (req, res) => {
+      res.writeHead(200, { 'Content-Length': 100 })
+      res.write('{"result":')
+      setTimeout(() => req.socket.resetAndDestroy(), 10)
+    }
+    await assert.rejects(plugin.getJSON('{}'))
+  })
+
+  it('rejects a reset after a non-200 status', async () => {
+    reply = (req, res) => {
+      res.writeHead(500, { 'Content-Length': 100 })
+      res.write('oops')
+      setTimeout(() => req.socket.resetAndDestroy(), 10)
+    }
+    await assert.rejects(plugin.getJSON('{}'), /Not 200 result code: 500/)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  })
+
+  it('times out a stalled reply', async () => {
+    reply = () => {}
+    plugin.cfg.main.timeout = 0.05
+    await assert.rejects(plugin.getJSON('{}'), /timeout after 0.05s/)
+  })
+
+  it('rejects an unparseable reply', async () => {
+    reply = (req, res) => res.end('not json')
+    await assert.rejects(plugin.getJSON('{}'), /error parsing JSON/)
+  })
+
+  it('connects to an IPv6 host', async () => {
+    const server6 = http.createServer((req, res) =>
+      res.end('{"result":"pass"}'),
+    )
+    await new Promise((resolve) => server6.listen(0, '::1', resolve))
+    plugin.cfg.main.host = '::1'
+    plugin.cfg.main.port = server6.address().port
+    try {
+      assert.deepEqual(await plugin.getJSON('{}'), { result: 'pass' })
+    } finally {
+      server6.close()
+    }
+  })
+
+  it('reports the network error', async () => {
+    plugin.cfg.main.port = await new Promise((resolve) => {
+      const closed = http.createServer().listen(0, '127.0.0.1', () => {
+        const { port } = closed.address()
+        closed.close(() => resolve(port))
+      })
+    })
+    await assert.rejects(plugin.getJSON('{}'), /ECONNREFUSED/)
+  })
+})
+
+describe('hook_data_post', () => {
+  const published = { p: 'reject', domain: 'example.com' }
+
+  function validateAs(dmarc) {
+    plugin.getJSON = async () => dmarc
+  }
+
+  function captureAuthResults(conn) {
+    const entries = []
+    conn.auth_results = (entry) => entries.push(entry)
+    return entries
+  }
+
+  it('records a pass', async () => {
+    validateAs({ result: 'pass', disposition: 'none', dkim: 'pass', published })
+    const conn = makeMessage()
+    const auth = captureAuthResults(conn)
+
+    await callDataPost(plugin, conn)
+
+    const r = getResult(conn.transaction, plugin)
+    assert.equal(r.dmarc, 'pass')
+    assert.equal(r.dkim, 'pass')
+    assert.deepEqual(r.pass, ['(p=reject d=example.com)'])
+    assert.deepEqual(auth, ['dmarc=pass (p=reject d=example.com)'])
+  })
+
+  it('records a fail and its reasons', async () => {
+    validateAs({
+      result: 'fail',
+      disposition: 'reject',
+      spf: 'fail',
+      published,
+      reason: [{ type: 'local_policy', comment: 'test' }],
+    })
+    const conn = makeMessage()
+    const auth = captureAuthResults(conn)
+
+    await callDataPost(plugin, conn)
+
+    const r = getResult(conn.transaction, plugin)
+    assert.equal(r.disposition, 'reject')
+    assert.equal(r.spf, 'fail')
+    assert.deepEqual(r.fail, ['(p=reject d=example.com)'])
+    assert.deepEqual(r.msg, ['local_policy:test'])
+    assert.deepEqual(auth, ['dmarc=fail (p=reject d=example.com)'])
+  })
+
+  it('omits Authentication-Results without a published policy', async () => {
+    validateAs({ result: 'fail', disposition: 'none' })
+    const conn = makeMessage()
+    const auth = captureAuthResults(conn)
+
+    await callDataPost(plugin, conn)
+
+    assert.deepEqual(auth, [])
+    assert.deepEqual(getResult(conn.transaction, plugin).fail, [])
+  })
+
+  it('records an error and continues', async () => {
+    plugin.getJSON = async () => {
+      throw new Error('ECONNREFUSED')
+    }
+    const conn = makeMessage()
+
+    const { rc } = await callDataPost(plugin, conn)
+
+    assert.equal(rc, undefined)
+    assert.deepEqual(getResult(conn.transaction, plugin).err, ['ECONNREFUSED'])
+  })
+
+  it('continues without a transaction', async () => {
+    const { rc } = await callDataPost(plugin, makeConnection())
+    assert.equal(rc, undefined)
+  })
 })

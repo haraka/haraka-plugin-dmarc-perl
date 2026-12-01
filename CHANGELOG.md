@@ -4,11 +4,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+### [1.1.0] - 2026-12-01
+
 - dep: use @haraka/email-address
 - dep: require node >= 22
+- feat: add [main] timeout, default 10s
 - fix: apply host & port changes on config reload
 - fix: default host to 127.0.0.1 in dmarc-perl.ini
-- feat: add [main] timeout, default 10s
+- fix: harden the Mail::DMARC request
+- fix: bracket IPv6 hosts in the Mail::DMARC URL
 - test: migrate from mocha to node:test
 - chore: adopt prettier, qlty
 - ci: use shared haraka workflows, add release
@@ -42,3 +46,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 [1.0.3]: https://github.com/haraka/haraka-plugin-dmarc-perl/releases/tag/1.0.3
 [1.0.4]: https://github.com/haraka/haraka-plugin-dmarc-perl/releases/tag/1.0.4
+[1.1.0]: https://github.com/haraka/haraka-plugin-dmarc-perl/releases/tag/1.1.0

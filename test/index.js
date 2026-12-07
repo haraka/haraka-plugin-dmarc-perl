@@ -1,14 +1,14 @@
-const assert = require('node:assert/strict')
-const http = require('node:http')
-const path = require('node:path')
-const { after, before, beforeEach, describe, it } = require('node:test')
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import path from 'node:path'
+import { after, before, beforeEach, describe, it } from 'node:test'
 
-const {
+import {
   callDataPost,
   getResult,
   makeConnection,
   makePlugin,
-} = require('haraka-test-fixtures')
+} from '@haraka/test-fixtures'
 
 let plugin
 
@@ -43,12 +43,11 @@ describe('load_dmarc_perl_ini', () => {
     assert.equal(plugin.cfg.main.host, '127.0.0.1')
     assert.equal(plugin.cfg.main.port, 8080)
     assert.equal(plugin.cfg.main.timeout, 10)
-    assert.equal(plugin.cfg.main.reject, false)
   })
 
   it('falls back to the defaults for blank settings', () => {
     const blank = makePlugin('dmarc-perl', {
-      configDir: path.join(__dirname, 'blank'),
+      configDir: path.join(import.meta.dirname, 'blank'),
     })
     assert.equal(blank.cfg.main.host, '127.0.0.1')
     assert.equal(blank.cfg.main.port, 8080)
@@ -57,7 +56,7 @@ describe('load_dmarc_perl_ini', () => {
 
   it('replaces an invalid timeout with the default', () => {
     const invalid = makePlugin('dmarc-perl', {
-      configDir: path.join(__dirname, 'invalid-timeout'),
+      configDir: path.join(import.meta.dirname, 'invalid-timeout'),
     })
     assert.equal(invalid.cfg.main.timeout, 10)
   })
@@ -73,6 +72,20 @@ describe('assemble_HTTP_POST', () => {
       dkim: [],
       spf: [],
     })
+  })
+})
+
+describe('envelope domains', () => {
+  it('omits envelope_from for a null sender', async () => {
+    const body = await assemble(makeMessage({ mailFrom: '<>' }))
+    assert.equal('envelope_from' in body, false)
+    assert.equal(body.envelope_to, 'example.com')
+  })
+
+  it('omits an address literal', async () => {
+    const conn = makeMessage({ mailFrom: 'sender@[192.0.2.1]' })
+    const body = await assemble(conn)
+    assert.equal('envelope_from' in body, false)
   })
 })
 
@@ -102,6 +115,23 @@ describe('dkim plugin DKIM', () => {
     const body = await assemble(conn)
     assert.deepEqual(body.dkim, [
       { domain: 'example.com', selector: 's1', result: 'pass' },
+    ])
+  })
+})
+
+describe('dkim plugin DKIM results', () => {
+  it('maps invalid and tempfail to RFC 8601 results, and drops unknown ones', async () => {
+    const conn = makeMessage()
+    conn.transaction.notes.dkim_results = [
+      { domain: 'a.example', selector: 's', result: 'invalid' },
+      { domain: 'b.example', selector: 's', result: 'tempfail' },
+      { domain: 'c.example', selector: 's', result: 'bogus' },
+      { domain: 'd.example', selector: 's', result: 'constructor' },
+    ]
+    const body = await assemble(conn)
+    assert.deepEqual(body.dkim, [
+      { domain: 'a.example', selector: 's', result: 'permerror' },
+      { domain: 'b.example', selector: 's', result: 'temperror' },
     ])
   })
 })
@@ -242,6 +272,17 @@ describe('SPF', () => {
     ])
   })
 
+  it('skips an spf plugin skip, and falls back to rspamd', async () => {
+    const conn = makeMessage()
+    conn.transaction.results.add({ name: 'spf' }, { skip: 'host(private_ip)' })
+    conn.results.add({ name: 'spf' }, { skip: 'helo(ip_literal)' })
+    addRspamdSymbols(conn, { R_SPF_ALLOW: { name: 'R_SPF_ALLOW' } })
+    const body = await assemble(conn)
+    assert.deepEqual(body.spf, [
+      { scope: 'mfrom', result: 'Pass', domain: 'example.com' },
+    ])
+  })
+
   it('labels an rspamd SPF pass with the envelope sender domain and mfrom scope', async () => {
     const conn = makeMessage()
     addRspamdSymbols(conn, { R_SPF_ALLOW: { name: 'R_SPF_ALLOW' } })
@@ -367,6 +408,19 @@ describe('getJSON', () => {
     await assert.rejects(plugin.getJSON('{}'), /timeout after 0.05s/)
   })
 
+  it('rejects the error dmarc_httpd answers with a 200', async () => {
+    reply = (req, res) => res.end('{"err":"invalid envelope_from at x"}')
+    await assert.rejects(
+      plugin.getJSON('{}'),
+      /^Error: dmarc_httpd: invalid envelope_from at x$/,
+    )
+  })
+
+  it('rejects a reply without a result', async () => {
+    reply = (req, res) => res.end('{}')
+    await assert.rejects(plugin.getJSON('{}'), /no result in the reply: \{\}/)
+  })
+
   it('rejects an unparseable reply', async () => {
     reply = (req, res) => res.end('not json')
     await assert.rejects(plugin.getJSON('{}'), /error parsing JSON/)
@@ -421,7 +475,9 @@ describe('check_dmarc', () => {
     assert.equal(r.dmarc, 'pass')
     assert.equal(r.dkim, 'pass')
     assert.deepEqual(r.pass, ['(p=reject d=example.com)'])
-    assert.deepEqual(auth, ['dmarc=pass (p=reject d=example.com)'])
+    assert.deepEqual(auth, [
+      'dmarc=pass header.from=example.com (p=reject d=example.com)',
+    ])
   })
 
   it('records a fail and its reasons', async () => {
@@ -442,7 +498,41 @@ describe('check_dmarc', () => {
     assert.equal(r.spf, 'fail')
     assert.deepEqual(r.fail, ['(p=reject d=example.com)'])
     assert.deepEqual(r.msg, ['local_policy:test'])
-    assert.deepEqual(auth, ['dmarc=fail (p=reject d=example.com)'])
+    assert.deepEqual(auth, [
+      'dmarc=fail header.from=example.com (p=reject d=example.com)',
+    ])
+  })
+
+  it('a pass without a published policy has no comment', async () => {
+    validateAs({ result: 'pass', disposition: 'none' })
+    const conn = makeMessage()
+    const auth = captureAuthResults(conn)
+    await callDataPost(plugin, conn)
+    assert.deepEqual(auth, ['dmarc=pass header.from=example.com'])
+  })
+
+  it('omits header.from when the message has more than one author', async () => {
+    validateAs({ result: 'pass', disposition: 'none', published })
+    const conn = makeMessage({ from: ['a@example.com, b@example.net'] })
+    const auth = captureAuthResults(conn)
+    await callDataPost(plugin, conn)
+    assert.deepEqual(auth, ['dmarc=pass (p=reject d=example.com)'])
+  })
+
+  it('omits header.from for an address literal author', async () => {
+    validateAs({ result: 'pass', disposition: 'none', published })
+    const conn = makeMessage({ from: ['a@[192.0.2.1]'] })
+    const auth = captureAuthResults(conn)
+    await callDataPost(plugin, conn)
+    assert.deepEqual(auth, ['dmarc=pass (p=reject d=example.com)'])
+  })
+
+  it('a pass with neither a policy nor a sole author is bare', async () => {
+    validateAs({ result: 'pass', disposition: 'none' })
+    const conn = makeMessage({ from: ['a@example.com, b@example.net'] })
+    const auth = captureAuthResults(conn)
+    await callDataPost(plugin, conn)
+    assert.deepEqual(auth, ['dmarc=pass'])
   })
 
   it('omits Authentication-Results without a published policy', async () => {

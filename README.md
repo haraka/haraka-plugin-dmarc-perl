@@ -37,7 +37,7 @@ $EDITOR config/dmarc-perl.ini
 
 In `data_post`, the plugin sends the connecting IP, envelope, raw From header(s), and DKIM & SPF results to `dmarc_httpd`. It takes DKIM results from the [dkim](https://github.com/haraka/haraka-plugin-dkim) plugin, falling back to [rspamd](https://github.com/haraka/haraka-plugin-rspamd) and then [spamassassin](https://github.com/haraka/haraka-plugin-spamassassin). SPF results come from the [spf](https://github.com/haraka/haraka-plugin-spf) plugin, with the same fallbacks. Run those plugins before this one.
 
-The verdict is added to `Authentication-Results` and to the transaction results (`dmarc`, `disposition`, `dkim`, `spf`, `pass`/`fail`). The plugin does not reject messages.
+The verdict is added to `Authentication-Results`, with `header.from` when the message has a single author, and to the transaction results (`dmarc`, `disposition`, `dkim`, `spf`, `pass`/`fail`). An error, including one `dmarc_httpd` reports when it can't validate a message, is recorded as the transaction result `err`. The plugin does not reject messages.
 
 <!-- leave these buried at the bottom of the document -->
 

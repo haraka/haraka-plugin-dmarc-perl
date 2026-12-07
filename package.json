@@ -1,27 +1,29 @@
 {
   "name": "haraka-plugin-dmarc-perl",
-  "version": "1.1.1",
+  "version": "2.0.0",
   "description": "Haraka plugin that DMARC validates incoming messages",
-  "main": "index.js",
+  "main": "./index.js",
   "files": [
     "CHANGELOG.md",
-    "config"
+    "config",
+    "index.js",
+    "types"
   ],
-  "engines": {
-    "node": ">=22"
-  },
   "scripts": {
     "format": "npm run prettier:fix && npm run lint:fix",
     "lint": "eslint *.js test",
-    "lint:fix": "eslint *.js test --fix",
+    "lint:fix": "eslint --fix *.js test",
     "prettier": "npx prettier . --check",
     "prettier:fix": "npx prettier . --write --log-level=warn",
     "qlty": "qlty smells --all",
-    "test": "node --test",
-    "test:coverage": "node --test --experimental-test-coverage --test-coverage-exclude=package.json --test-coverage-exclude=test/*.js test/*.js",
-    "test:coverage:lcov": "mkdir -p coverage && node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/lcov.info test/*.js",
+    "test": "npm run test:types && node --test test/*.js",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-include=\"index.js\" test/*.js",
+    "test:coverage:lcov": "mkdir -p coverage && node --test --experimental-test-coverage --test-coverage-include=\"index.js\" --test-reporter=lcov --test-reporter-destination=coverage/lcov.info test/*.js",
     "versions": "npx npm-dep-mgr check",
-    "versions:fix": "npx npm-dep-mgr update"
+    "versions:fix": "npx npm-dep-mgr update",
+    "test:types": "npm run types && tsc -p test/types",
+    "types": "tsc -p tsconfig.json",
+    "prepack": "npm run types"
   },
   "repository": {
     "type": "git",
@@ -44,10 +46,27 @@
   },
   "devDependencies": {
     "@haraka/eslint-config": "^3.0.1",
-    "haraka-test-fixtures": "^1.7.2"
+    "@haraka/test-fixtures": "^2.0.1",
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
   },
   "prettier": {
     "singleQuote": true,
     "semi": false
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "types": "./types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

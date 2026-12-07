@@ -4,6 +4,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+### [2.0.0] - 2026-12-07
+
+- change: ESM, requires Node 24; .d.ts from JSDoc
+- change: remove the unused [main] reject
+- fix: map dkim invalid and tempfail to permerror and temperror
+- fix: record a dmarc_httpd error reply as an error
+- fix: leave out a null or address-literal envelope domain
+- fix: an spf plugin skip doesn't hide the rspamd and SA results
+- fix: add header.from to Authentication-Results (RFC 7489 §11.2)
+- ci: use the shared prettier, coverage, and macos workflows
+- dep: @haraka/test-fixtures 2
+
 ### [1.1.1] - 2026-12-01
 
 - fix: drop a DMARC reply for an ended message
@@ -56,3 +68,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 [1.0.4]: https://github.com/haraka/haraka-plugin-dmarc-perl/releases/tag/v1.0.4
 [1.1.0]: https://github.com/haraka/haraka-plugin-dmarc-perl/releases/tag/v1.1.0
 [1.1.1]: https://github.com/haraka/haraka-plugin-dmarc-perl/releases/tag/v1.1.1
+[2.0.0]: https://github.com/haraka/haraka-plugin-dmarc-perl/releases/tag/v2.0.0

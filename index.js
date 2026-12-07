@@ -1,23 +1,42 @@
-'use strict'
+import http from 'node:http'
+import { text } from 'node:stream/consumers'
 
-const http = require('node:http')
-const { text } = require('node:stream/consumers')
+import { parseFrom } from '@haraka/email-address'
 
-const { parseFrom } = require('@haraka/email-address')
+/**
+ * @typedef {object} DmarcReply the JSON dmarc_httpd answers with
+ * @property {string} [result] pass or fail
+ * @property {string} [err] why dmarc_httpd couldn't validate the message
+ * @property {string} [disposition]
+ * @property {string} [dkim]
+ * @property {string} [spf]
+ * @property {{ p: string, domain: string }} [published]
+ * @property {Array<{ type: string, comment: string }>} [reason]
+ */
 
 const rspamd_dkim_results = { R_DKIM_ALLOW: 'pass', R_DKIM_REJECT: 'fail' }
 
-exports.register = function () {
+// Mail::DMARC takes the RFC 8601 results; the dkim plugin also gives invalid and tempfail
+/** @type {Record<string, string>} */
+const dkim_results = {
+  pass: 'pass',
+  fail: 'fail',
+  neutral: 'neutral',
+  none: 'none',
+  policy: 'policy',
+  permerror: 'permerror',
+  temperror: 'temperror',
+  invalid: 'permerror',
+  tempfail: 'temperror',
+}
+
+export function register() {
   this.load_dmarc_perl_ini()
   this.register_hook('data_post', 'check_dmarc')
 }
 
-exports.load_dmarc_perl_ini = function () {
-  this.cfg = this.config.get(
-    'dmarc-perl.ini',
-    { booleans: ['-main.reject'] },
-    () => this.load_dmarc_perl_ini(),
-  )
+export function load_dmarc_perl_ini() {
+  this.cfg = this.config.get('dmarc-perl.ini', () => this.load_dmarc_perl_ini())
   this.cfg.main.host ||= '127.0.0.1'
   this.cfg.main.port ||= 8080
 
@@ -32,8 +51,8 @@ exports.load_dmarc_perl_ini = function () {
 
 function get_dkim_plugin_results(txn, body) {
   for (const { domain, selector, result } of txn.notes.dkim_results ?? []) {
-    if (!domain || !selector || !result) continue
-    body.dkim.push({ domain, selector, result })
+    if (!domain || !selector || !Object.hasOwn(dkim_results, result)) continue
+    body.dkim.push({ domain, selector, result: dkim_results[result] })
   }
 }
 
@@ -89,8 +108,9 @@ function get_rspamd_dkim(txn, body) {
 }
 
 function get_spf_results(connection, body) {
+  // the spf plugin also records a skip, with no result
   const mfrom = connection.transaction.results.get('spf')
-  if (mfrom) {
+  if (mfrom?.result) {
     body.spf.push({
       scope: 'mfrom',
       result: mfrom.result,
@@ -99,7 +119,7 @@ function get_spf_results(connection, body) {
   }
 
   const helo = connection.results.get('spf')
-  if (helo) {
+  if (helo?.result) {
     body.spf.push({ scope: 'helo', result: helo.result, domain: helo.domain })
   }
 }
@@ -145,12 +165,23 @@ function get_header_from_raw(txn) {
     .join(', ')
 }
 
-exports.assemble_HTTP_POST = async function (connection) {
+// Mail::DMARC refuses a request whose envelope domain is missing or an
+// address literal, as for a null sender, so leave those out
+function envelope_domain(name, host) {
+  if (!host || host.startsWith('[')) return {}
+  return { [name]: host }
+}
+
+/**
+ * @param {any} connection
+ * @returns {Promise<string>} the JSON request body for dmarc_httpd
+ */
+export async function assemble_HTTP_POST(connection) {
   const txn = connection.transaction
   const body = {
     source_ip: connection.remote.ip,
-    envelope_to: txn.rcpt_to[0].host,
-    envelope_from: txn.mail_from.host,
+    ...envelope_domain('envelope_to', txn.rcpt_to[0]?.host),
+    ...envelope_domain('envelope_from', txn.mail_from?.host),
     header_from_raw: get_header_from_raw(txn),
     dkim: [],
     spf: [],
@@ -168,16 +199,27 @@ exports.assemble_HTTP_POST = async function (connection) {
 }
 
 function parse_json(body) {
+  let reply
   try {
-    return JSON.parse(body)
+    reply = JSON.parse(body)
   } catch (err) {
     throw new Error(`error parsing JSON: ${err}`, { cause: err })
   }
+  // dmarc_httpd answers 200 with { err } when it can't validate the message
+  if (reply?.err) throw new Error(`dmarc_httpd: ${reply.err}`)
+  if (typeof reply?.result !== 'string') {
+    throw new Error(`no result in the reply: ${body}`)
+  }
+  return reply
 }
 
 // node:http, because fetch refuses the Fetch spec's "bad ports" and follows
 // redirects, which turns a 302/303 POST into a GET without the message data
-exports.getJSON = function (postData) {
+/**
+ * @param {string} postData
+ * @returns {Promise<DmarcReply>}
+ */
+export function getJSON(postData) {
   const { host, port, timeout } = this.cfg.main
   return new Promise((resolve, reject) => {
     const req = http.request(
@@ -210,7 +252,12 @@ exports.getJSON = function (postData) {
   })
 }
 
-exports.record_verdict = function (connection, txn, dmarc) {
+/**
+ * @param {any} connection
+ * @param {any} txn
+ * @param {DmarcReply} dmarc
+ */
+export function record_verdict(connection, txn, dmarc) {
   txn.results.add(this, { dmarc: dmarc.result, disposition: dmarc.disposition })
   if (dmarc.dkim) txn.results.add(this, { dkim: dmarc.dkim })
   if (dmarc.spf) txn.results.add(this, { spf: dmarc.spf })
@@ -218,24 +265,33 @@ exports.record_verdict = function (connection, txn, dmarc) {
   const auth_pub = dmarc.published
     ? `(p=${dmarc.published.p} d=${dmarc.published.domain})`
     : ''
+  // RFC 7489 §11.2
+  const header_from = get_sole_author_domain(txn)
+  const auth_props = [header_from && `header.from=${header_from}`, auth_pub]
+    .filter(Boolean)
+    .join(' ')
 
   if (dmarc.result === 'pass') {
     txn.results.add(this, { pass: auth_pub, emit: true })
-    connection.auth_results(`dmarc=pass ${auth_pub}`)
+    connection.auth_results(`dmarc=pass ${auth_props}`.trim())
     return
   }
 
   // without a published policy there is no DMARC verdict to report
   if (dmarc.published) {
     txn.results.add(this, { fail: auth_pub, emit: true })
-    connection.auth_results(`dmarc=fail ${auth_pub}`)
+    connection.auth_results(`dmarc=fail ${auth_props}`.trim())
   }
   for (const { type, comment } of dmarc.reason ?? []) {
     txn.results.add(this, { msg: `${type}:${comment}`, emit: true })
   }
 }
 
-exports.check_dmarc = async function (next, connection) {
+/**
+ * @param {(code?: number, msg?: string) => void} next
+ * @param {any} connection
+ */
+export async function check_dmarc(next, connection) {
   const txn = connection.transaction
   if (!txn) return next()
   try {

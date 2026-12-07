@@ -75,7 +75,9 @@ function get_sole_author_domain(txn) {
     return
   }
   if (authors.length !== 1) return
-  return authors[0].host
+  // a DNS name only: it goes into Authentication-Results and to Mail::DMARC
+  const { host } = authors[0]
+  return /^[a-z0-9.-]+$/i.test(host) ? host : undefined
 }
 
 function get_spamassassin_dkim(txn, body) {

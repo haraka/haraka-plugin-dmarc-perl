@@ -519,6 +519,14 @@ describe('check_dmarc', () => {
     assert.deepEqual(auth, ['dmarc=pass (p=reject d=example.com)'])
   })
 
+  it('omits header.from for an address literal author', async () => {
+    validateAs({ result: 'pass', disposition: 'none', published })
+    const conn = makeMessage({ from: ['a@[192.0.2.1]'] })
+    const auth = captureAuthResults(conn)
+    await callDataPost(plugin, conn)
+    assert.deepEqual(auth, ['dmarc=pass (p=reject d=example.com)'])
+  })
+
   it('a pass with neither a policy nor a sole author is bare', async () => {
     validateAs({ result: 'pass', disposition: 'none' })
     const conn = makeMessage({ from: ['a@example.com, b@example.net'] })
